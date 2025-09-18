@@ -1,224 +1,160 @@
 import machine
+from machine import mem32, Pin, TouchPad, ADC
 import time
-from machine import Pin, ADC, PWM, TouchPad
-from time import sleep
 
-# Semáforo 1
-semaforo1_rojo = machine.Pin(0, machine.Pin.OUT)
-semaforo1_amarillo = machine.Pin(2, machine.Pin.OUT)
-semaforo1_verde = machine.Pin(4, machine.Pin.OUT)
+# Registro GPIO_OUT
+GPIO_OUT_REG = 0x3FF44004
 
-# Semáforo 2
-semaforo2_rojo = machine.Pin(22, machine.Pin.OUT)
-semaforo2_amarillo = machine.Pin(21, machine.Pin.OUT)
-semaforo2_verde = machine.Pin(18, machine.Pin.OUT)
+# Pines
+boton_peatonal = Pin(21, Pin.IN, Pin.PULL_UP)
+boton_cardiaco = Pin(32, Pin.IN, Pin.PULL_UP)
+touch = TouchPad(Pin(33))
+buzzer = Pin(15, Pin.OUT)
+potenciometro = ADC(Pin(34))
+potenciometro.atten(ADC.ATTN_11DB)
 
-# Semáforo 3
-semaforo3_rojo = machine.Pin(5, machine.Pin.OUT)
-semaforo3_amarillo = machine.Pin(13, machine.Pin.OUT)
-semaforo3_verde = machine.Pin(12, machine.Pin.OUT)
+# Estado global
+modo_actual = "semaforo"  # puede ser "semaforo" o "cardiaco"
+solicitud_peatonal = False
 
-# Semáforo 4
-semaforo4_rojo = machine.Pin(16, machine.Pin.OUT)
-semaforo4_amarillo = machine.Pin(17, machine.Pin.OUT)
-semaforo4_verde = machine.Pin(25, machine.Pin.OUT)
+# Pines de semáforo como salida
+for p in [0,2,4,5,12,13,14,16,17,18,19,22,23,25,27]:
+    Pin(p, Pin.OUT)
 
-# Semáforo peatonal 1
-peatonal1_rojo = machine.Pin(19, machine.Pin.OUT)
-peatonal1_verde = machine.Pin(23, machine.Pin.OUT)
+# -----------------------------
+# Funciones auxiliares
+# -----------------------------
+def leer_tiempo_potenciometro():
+    # Lee el valor del potenciómetro (0-4095) y lo mapea a un tiempo entre 10 y 60 segundos
+    valor_adc = potenciometro.read()
+    tiempo = 10 + (valor_adc / 4095) * (60 - 10)  # Mapeo lineal
+    print(f"Potenciómetro: ADC={valor_adc}, Tiempo={tiempo:.2f} segundos")  # Nuevo: Imprime lectura del potenciómetro
+    return tiempo
 
-# Semáforo peatonal 2
-peatonal2_rojo = machine.Pin(14, machine.Pin.OUT)
-peatonal2_verde = machine.Pin(27, machine.Pin.OUT)
-
-# Configuración del potenciómetro
-potenciómetro = machine.ADC(machine.Pin(34))
-potenciómetro.atten(machine.ADC.ATTN_11DB)
-
-# Configuración del buzzer, LED de pulso cardíaco, botón y sensor táctil
-buzzer = machine.PWM(machine.Pin(26))
-buzzer.duty_u16(0)  # Asegurar que el buzzer esté apagado al inicio
-heartbeat_led = machine.Pin(32, machine.Pin.OUT)
-button = machine.Pin(15, machine.Pin.IN, machine.Pin.PULL_UP)
-touch_sensor = machine.TouchPad(machine.Pin(33))
-
-# Variables
-modo = 0  # 0: Ciclo de semáforo, 1: Pulso cardíaco
-button_state = 1  # Estado inicial del botón (alto)
-touch_threshold = 500  # Umbral inicial del sensor táctil (ajustado para mayor sensibilidad)
-tiempo_amarillo = 3  # 3 segundos para amarillo
-tiempo_todo_rojo = 2  # 2 segundos para todo rojo
-tiempo_extra = 5  # 5 segundos adicionales (corregido)
-usar_potenciometro = True  # True: usa potenciómetro, False: usa tiempo fijo
-tiempo_verde_fijo = 30  # Tiempo verde fijo si no usas potenciómetro
-
-# Función para leer el tiempo verde
-def leer_tiempo_verde():
-    if usar_potenciometro:
-        valor_adc = potenciómetro.read()
-        tiempo = 10 + (valor_adc * 50) // 4095
-        print(f"Valor ADC: {valor_adc}, Tiempo verde: {tiempo} segundos")
-        return max(10, min(60, tiempo))
-    else:
-        return tiempo_verde_fijo
-
-# Función para apagar todos los LEDs
-def apagar_todo():
-    semaforo1_rojo.value(0)
-    semaforo1_amarillo.value(0)
-    semaforo1_verde.value(0)
-    semaforo2_rojo.value(0)
-    semaforo2_amarillo.value(0)
-    semaforo2_verde.value(0)
-    semaforo3_rojo.value(0)
-    semaforo3_amarillo.value(0)
-    semaforo3_verde.value(0)
-    semaforo4_rojo.value(0)
-    semaforo4_amarillo.value(0)
-    semaforo4_verde.value(0)
-    peatonal1_rojo.value(0)
-    peatonal1_verde.value(0)
-    peatonal2_rojo.value(0)
-    peatonal2_verde.value(0)
-    heartbeat_led.value(0)
-    buzzer.duty_u16(0)  # Asegurar que el buzzer esté apagado
-
-# Inicializar apagando todo
-apagar_todo()
-
-# Función para calibrar el sensor táctil
-def calibrar_touch_sensor():
-    print("Calibrando sensor táctil...")
-    valores = []
-    for _ in range(10):
-        valores.append(touch_sensor.read())
-        sleep(0.1)
-    promedio = sum(valores) // len(valores)
-    nuevo_umbral = promedio - 100  # Ajustar umbral 100 unidades por debajo del promedio
-    print(f"Promedio sensor táctil: {promedio}, Nuevo umbral: {nuevo_umbral}")
-    return max(200, nuevo_umbral)  # Umbral mínimo de 200
-
-# Calibrar sensor táctil al inicio
-touch_threshold = calibrar_touch_sensor()
-
-# Función para pulso cardíaco
-def pulso_cardiaco():
-    while modo == 1:
-        touch_value = touch_sensor.read()
-        print(f"Valor sensor táctil: {touch_value}")  # Depuración
-        if touch_value < touch_threshold:
-            # Sonar buzzer si se toca el sensor
-            buzzer.freq(1000)
-            buzzer.duty_u16(32768)
-            heartbeat_led.value(1)
-            sleep(0.2)
-            buzzer.duty_u16(0)
-            heartbeat_led.value(0)
-            sleep(0.2)
-            buzzer.duty_u16(32768)
-            heartbeat_led.value(1)
-            sleep(0.2)
-            buzzer.duty_u16(0)
-            heartbeat_led.value(0)
-            sleep(1)
+def esperar(segundos):
+    global solicitud_peatonal, modo_actual
+    inicio = time.time()
+    while time.time() - inicio < segundos:
+        if boton_peatonal.value() == 0:
+            solicitud_peatonal = True
+        # Cambiar modo cardiaco con botón 32
+        if boton_cardiaco.value() == 0:
+            modo_actual = "cardiaco" if modo_actual == "semaforo" else "semaforo"
+            print("🔄 Cambio de modo:", modo_actual)
+            time.sleep(0.3)  # debounce
+        # Controlar buzzer por touch solo en modo cardiaco
+        if modo_actual == "cardiaco" and touch.read() < 400:
+            buzzer.on()
         else:
-            # Solo LED sin sonido
-            heartbeat_led.value(1)
-            sleep(0.2)
-            heartbeat_led.value(0)
-            sleep(0.2)
-            heartbeat_led.value(1)
-            sleep(0.2)
-            heartbeat_led.value(0)
-            sleep(1)
-        check_button()
+            buzzer.off()
+        time.sleep(0.05)
 
-# Función para verificar el botón
-def check_button():
-    global modo, button_state
-    current_state = button.value()
-    print(f"Estado del botón: {current_state}")  # Depuración
-    if current_state == 0 and button_state == 1:
-        modo = 1 - modo
-        print(f"Modo cambiado a {modo}")
-        if modo == 0:
-            apagar_todo()  # Apagar todo al volver al modo semáforo
-        sleep(0.2)  # Debouncing para evitar rebotes
-    button_state = current_state
+def modo_peatonal():
+    global solicitud_peatonal
+    print("🚶 Botón peatonal presionado")
+    esperar(5)
+    # Lógica semáforo peatones
+    valor = (1<<0) | (1<<22) | (1<<5) | (1<<16) | (1<<23) | (1<<27)
+    mem32[GPIO_OUT_REG] = valor
+    esperar(7)
+    for _ in range(3):
+        mem32[GPIO_OUT_REG] = valor & ~((1<<23)|(1<<27))
+        time.sleep(0.5)
+        mem32[GPIO_OUT_REG] = valor
+        time.sleep(0.5)
+    valor_fin = (1<<0) | (1<<22) | (1<<5) | (1<<16) | (1<<19) | (1<<14)
+    mem32[GPIO_OUT_REG] = valor_fin
+    time.sleep(2)
+    print("✅ Fin cruce peatonal")
+    solicitud_peatonal = False
 
-# Ciclo principal
+def titilar_amarillo(valor, bit_amarillo):
+    for _ in range(3):
+        mem32[GPIO_OUT_REG] = valor & ~(1<<bit_amarillo)
+        time.sleep(0.5)
+        mem32[GPIO_OUT_REG] = valor
+        time.sleep(0.5)
+
+# -----------------------------
+# Ciclo principal semáforo
+# -----------------------------
 while True:
-    check_button()
-    print(f"Modo actual: {modo}")  # Depuración
-    if modo == 0:
-        tiempo_verde = leer_tiempo_verde()
-        print(f"Tiempo de verde base: {tiempo_verde} segundos, semáforos 1 y 3: {tiempo_verde + tiempo_extra} segundos")
+    if modo_actual == "semaforo":
+        # =====================
+        # FASE 1: Carrera 77
+        # =====================
+        valor = (1<<4) | (1<<18) | (1<<27) | (1<<5) | (1<<16) | (1<<19)
+        mem32[GPIO_OUT_REG] = valor
+        esperar(leer_tiempo_potenciometro())
 
-        # Fase 1: Semáforos 1 y 2 en verde, 3 y 4 en rojo, peatonal 1 verde
-        semaforo1_verde.value(1)
-        semaforo2_verde.value(1)
-        semaforo1_rojo.value(0)
-        semaforo2_rojo.value(0)
-        semaforo3_rojo.value(1)
-        semaforo4_rojo.value(1)
-        semaforo3_verde.value(0)
-        semaforo4_verde.value(0)
-        peatonal1_rojo.value(0)
-        peatonal1_verde.value(1)
-        peatonal2_rojo.value(1)
-        peatonal2_verde.value(0)
-        time.sleep(tiempo_verde)
+        for _ in range(5):
+            mem32[GPIO_OUT_REG] = valor & ~(1<<27)
+            esperar(0.5)
+            mem32[GPIO_OUT_REG] = valor
+            esperar(0.5)
 
-        # Fase 1b: Semáforo 2 a amarillo
-        semaforo2_verde.value(0)
-        semaforo2_amarillo.value(1)
-        time.sleep(tiempo_extra)
+        valor = (valor & ~(1<<4)) | (1<<2)
+        titilar_amarillo(valor, 2)
+        esperar(3)
 
-        # Fase 1c: Semáforo 1 a amarillo
-        semaforo1_verde.value(0)
-        semaforo1_amarillo.value(1)
-        time.sleep(tiempo_amarillo)
+        valor = (valor & ~(1<<2)) | (1<<0)
+        mem32[GPIO_OUT_REG] = valor
+        esperar(3)
 
-        # Transición: Todo rojo
-        semaforo1_amarillo.value(0)
-        semaforo2_amarillo.value(0)
-        semaforo1_rojo.value(1)
-        semaforo2_rojo.value(1)
-        peatonal1_verde.value(0)
-        peatonal1_rojo.value(1)
-        peatonal2_rojo.value(1)
-        time.sleep(tiempo_todo_rojo)
+        valor = (valor & ~(1<<18)) | (1<<21)
+        titilar_amarillo(valor, 21)
+        esperar(3)
 
-        # Fase 2: Semáforos 3 y 4 en verde, 1 y 2 en rojo, peatonal 2 verde
-        semaforo3_verde.value(1)
-        semaforo4_verde.value(1)
-        semaforo3_rojo.value(0)
-        semaforo4_rojo.value(0)
-        peatonal1_rojo.value(1)
-        peatonal1_verde.value(0)
-        peatonal2_rojo.value(0)
-        peatonal2_verde.value(1)
-        time.sleep(tiempo_verde)
+        valor = (valor & ~(1<<21)) | (1<<22)
+        mem32[GPIO_OUT_REG] = valor
+        esperar(1)
 
-        # Fase 2b: Semáforo 4 a amarillo
-        semaforo4_verde.value(0)
-        semaforo4_amarillo.value(1)
-        peatonal2_verde.value(0)
-        peatonal2_rojo.value(1)
-        time.sleep(tiempo_extra)
+        if solicitud_peatonal:
+            modo_peatonal()
 
-        # Fase 2c: Semáforo 3 a amarillo
-        semaforo3_verde.value(0)
-        semaforo3_amarillo.value(1)
-        time.sleep(tiempo_amarillo)
+        # =====================
+        # FASE 2: Calle 65
+        # =====================
+        valor = (1<<12) | (1<<25) | (1<<23) | (1<<0) | (1<<22) | (1<<14)
+        mem32[GPIO_OUT_REG] = valor
+        esperar(leer_tiempo_potenciometro())
 
-        # Transición: Todo rojo
-        semaforo3_amarillo.value(0)
-        semaforo4_amarillo.value(0)
-        semaforo3_rojo.value(1)
-        semaforo4_rojo.value(1)
-        peatonal2_rojo.value(1)
-        peatonal1_rojo.value(1)
-        time.sleep(tiempo_todo_rojo)
+        for _ in range(5):
+            mem32[GPIO_OUT_REG] = valor & ~(1<<23)
+            esperar(0.5)
+            mem32[GPIO_OUT_REG] = valor
+            esperar(0.5)
+
+        valor = (valor & ~(1<<12)) | (1<<13)
+        titilar_amarillo(valor, 13)
+        esperar(3)
+
+        valor = (valor & ~(1<<13)) | (1<<5)
+        mem32[GPIO_OUT_REG] = valor
+        esperar(3)
+
+        valor = (valor & ~(1<<25)) | (1<<17)
+        titilar_amarillo(valor, 17)
+        esperar(3)
+
+        valor = (valor & ~(1<<17)) | (1<<16)
+        mem32[GPIO_OUT_REG] = valor
+        esperar(1)
+
+        if solicitud_peatonal:
+            modo_peatonal()
+
     else:
-        pulso_cardiaco()
+        # Modo cardiaco activo, esperar hasta volver al semáforo
+        print("❤️ Modo cardiaco activo, toca el botón 32 para salir")
+        while modo_actual == "cardiaco":
+            if touch.read() < 400:
+                buzzer.on()
+            else:
+                buzzer.off()
+            if boton_cardiaco.value() == 0:
+                modo_actual = "semaforo"
+                buzzer.off()
+                print("🔄 Regreso a semáforo")
+                time.sleep(0.3)
+            time.sleep(0.05)
